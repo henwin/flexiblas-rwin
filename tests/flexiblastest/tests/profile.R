@@ -12,7 +12,10 @@ if (!fb) {
 } else {
     writeLines(c("set.seed(1)", "B <- matrix(rnorm(500^2), 500)", "S <- crossprod(B) + diag(500)",
                  "invisible(chol(S))", "invisible(solve(S, rnorm(500)))"), "child.R")
-    Sys.setenv(FLEXIBLAS_HOOK = "PROFILE", FLEXIBLAS_PROFILE_FILE = "profile.txt")
+    ## the hook writes the profile as libflexiblas.dll unloads, after R on
+    ## Windows has changed to R_HOME to remove its temporary directory, so
+    ## the path is absolute; the hook's message names it, run directory and all
+    Sys.setenv(FLEXIBLAS_HOOK = "PROFILE", FLEXIBLAS_PROFILE_FILE = file.path(getwd(), "profile.txt"))
     system2(file.path(R.home("bin"), "Rscript"), "child.R")
     Sys.unsetenv(c("FLEXIBLAS_HOOK", "FLEXIBLAS_PROFILE_FILE"))
     p <- strsplit(trimws(grep("^[^#]", readLines("profile.txt"), value = TRUE)), "[[:space:]]+")
