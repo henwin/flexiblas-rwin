@@ -1,10 +1,12 @@
 #!/bin/bash
-# R CMD check of CRAN source packages in several runs, and tools::Rdiff of
+# R CMD check of source packages in several runs, and tools::Rdiff of
 # every output of the first run against the same output of each other run,
 # printed in full; the review is separate:
 #   check-runs.sh NAME=RBIN[,VAR=VALUE...] ... -- PACKAGE...
 # RBIN is a directory with R.exe; the VAR=VALUE pairs are set for that run
-# only.  The tarballs are downloaded once.  The output of R CMD check and
+# only.  A PACKAGE given as a path (with a /) is built with R CMD build,
+# any other is downloaded from CRAN; the tarballs are made once.  It
+# checks every tarball in src/, so two calls need two directories.  The output of R CMD check and
 # 00install.out of the first run, and the output of R CMD check of any
 # run that did not run to its end, are printed in full too, so that what
 # every run shares, and where a check stopped, can be read.  Each run has
@@ -29,8 +31,18 @@ first=${runs[0]#*=}; first=${first%%,*}
 # converts through code page 20127, which drops the high bit
 export MAKEFLAGS=-j2 _R_CHECK_FORCE_SUGGESTS_=false _R_CHECK_ELAPSED_TIMEOUT_=${_R_CHECK_ELAPSED_TIMEOUT_:-30m}
 mkdir -p src
-"$first/Rscript" -e 'download.packages(commandArgs(TRUE), "src", repos = "https://cloud.r-project.org", type = "source")' "$@" > /dev/null || exit 1
+cran=() pkgs=()
 for p in "$@"; do
+    if [[ $p == */* ]]; then
+        d=$(cd "$p" && pwd); ! command -v cygpath > /dev/null || d=$(cygpath -m "$d")
+        (cd src && "$first/R" CMD build --no-build-vignettes --no-manual "$d") || { echo "R CMD build of $p failed"; exit 1; }
+        pkgs+=("$(basename "$d")")
+    else
+        cran+=("$p") pkgs+=("$p")
+    fi
+done
+[ ${#cran[@]} -eq 0 ] || "$first/Rscript" -e 'download.packages(commandArgs(TRUE), "src", repos = "https://cloud.r-project.org", type = "source")' "${cran[@]}" > /dev/null || exit 1
+for p in "${pkgs[@]}"; do
     ls src/${p}_*.tar.gz > /dev/null || { echo "no source for $p"; exit 1; }
 done
 check() {   # check NAME RBIN: every package, one after the other
@@ -53,7 +65,7 @@ for r in "${runs[@]}"; do
 done
 wait
 status=0 stopped=()
-for p in "$@"; do
+for p in "${pkgs[@]}"; do
     for n in "${names[@]}"; do
         log=chk-$n/$p.Rcheck/00check.log
         st=$(tr -d '\r' 2>/dev/null < "$log" | grep '^Status:')
@@ -62,11 +74,11 @@ for p in "$@"; do
     done
 done
 show() { [ ! -f "$1" ] || { echo "== $2: $1"; tr -d '\r' < "$1"; [ -z "$(tail -c1 "$1")" ] || echo; }; }
-for p in "$@"; do
+for p in "${pkgs[@]}"; do
     show "chk-${names[0]}/$p.out" $p; show "chk-${names[0]}/$p.Rcheck/00install.out" $p
 done
 for f in "${stopped[@]}"; do
     [ "${f%%/*}" = "chk-${names[0]}" ] || { p=${f##*/}; show "$f" ${p%.out}; }
 done
-"$first/Rscript" "$(dirname "$0")/rdiff-runs.R" "${names[@]/#/chk-}" -- "$@"
+"$first/Rscript" "$(dirname "$0")/rdiff-runs.R" "${names[@]/#/chk-}" -- "${pkgs[@]}"
 exit $status

@@ -511,7 +511,7 @@ jobs:
       # Steps with several commands run in bash (-e, pipefail), where the
       # first failure is the step's; a pwsh step reports only its last
       # command.
-      - name: Reference results with CRAN's build of the same R
+      - name: CRAN's build of the same R
         id: ref
         timeout-minutes: 5
         shell: bash
@@ -519,7 +519,6 @@ jobs:
           Rscript -e "sessionInfo()"
           Rscript -e "stopifnot(identical(R.version[['arch']], '${{ inputs.target == 'aarch64' && 'aarch64' || 'x86_64' }}'))"
           Rscript -e "cat(R.home('bin'))" > ref-bin.txt
-          Rscript tests/test-identical.R ref
 
       - name: Install R and the flexiblas package
         id: install
@@ -570,62 +569,6 @@ jobs:
           $missing | ForEach-Object { "::error::not in startup.log: $_" }
           if ($missing) { exit 1 }
 
-      - name: Run tests
-        id: tests
-        if: always() && steps.install.outcome == 'success'
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          Rscript tests/test-flexiblas.R 2>&1 | Tee-Object -FilePath tests.log
-          exit $LASTEXITCODE
-
-      - name: Run tests with OMP_THREAD_LIMIT=1
-        id: tests_limit1
-        if: always()
-        timeout-minutes: 8
-        shell: pwsh
-        env:
-          # Checks patches/openblas/0002-thread-limit.patch: without it, an
-          # explicit count above OMP_THREAD_LIMIT deadlocks in the OpenMP
-          # build.  The pthreads build is outside the variable (see the test).
-          OMP_THREAD_LIMIT: 1
-        run: |
-          Rscript tests/test-flexiblas.R 2>&1 | Tee-Object -FilePath tests-limit1.log
-          exit $LASTEXITCODE
-
-      # chol() and solve() must reach the backend as dpotrf and dgesv, with
-      # no dgemm or dtrsm, which R's reference LAPACK on top of the FlexiBLAS
-      # BLAS would call, and the one dsyrk of crossprod()
-      - name: Check that LAPACK calls reach FlexiBLAS
-        id: profile
-        if: always()
-        timeout-minutes: 5
-        shell: bash
-        env:
-          FLEXIBLAS_HOOK: PROFILE
-          FLEXIBLAS_PROFILE_FILE: ${{ github.workspace }}\profile.txt
-        run: |
-          Rscript tests/test-profile.R
-          [ -f profile.txt ] || { echo "no profile written"; exit 1; }
-          awk '$1 == "#" || $2 != 0' profile.txt > profile-nonzero.log
-          cat profile-nonzero.log
-          calls() { awk -v f="$1" '$1 == f {n += $2} END {print n + 0}' profile.txt; }
-          fail=0
-          for e in dpotrf:1 dgesv:1 dsyrk:1 dgemm:0 dtrsm:0; do
-            n=$(calls ${e%:*}); echo "${e%:*}: $n calls, ${e#*:} expected"
-            [ "$n" = "${e#*:}" ] || fail=1
-          done
-          exit $fail
-
-      - name: NETLIB gives bit for bit the results of R's own BLAS and LAPACK
-        id: identical
-        if: always()
-        timeout-minutes: 5
-        shell: pwsh
-        run: |
-          Rscript tests/test-identical.R cmp 2>&1 | Tee-Object -FilePath identical.log
-          exit $LASTEXITCODE
-
       - name: Backend selection by environment and user configuration
         id: backends
         if: always()
@@ -656,15 +599,30 @@ jobs:
             FLEXIBLAS=$b Rscript /c/R-inst/tests/reg-BLAS.R 2>&1 | tee -a reg-BLAS.log
           done
 
-      # built with R CMD SHLIB and linked as a package is
-      - name: Invalid arguments reach R's xerbla under each backend
-        id: xerbla
-        if: always()
-        timeout-minutes: 5
+      # The package tests/flexiblastest prints results of the BLAS and
+      # LAPACK, where NA, NaN and Inf come out of them, the error of an
+      # invalid argument, which routines chol() and solve() reach, and under
+      # FlexiBLAS the backends and thread counts: R CMD check of it under
+      # CRAN's R twice and under the built R with each backend and with
+      # OMP_THREAD_LIMIT=1, and tools::Rdiff of every output against the
+      # first, printed in full for review (tests/check-runs.sh); the
+      # FlexiBLAS-only tests print only a line under CRAN's R, so their
+      # Rdiff is their whole output
+      - name: Test package against CRAN's R
+        id: testpkg
+        if: always() && steps.install.outcome == 'success'
+        timeout-minutes: 25
         shell: bash
+        env:
+          # a hang, as of a thread count above OMP_THREAD_LIMIT without
+          # patches/openblas/0002, ends the test after 10 minutes
+          _R_CHECK_ELAPSED_TIMEOUT_: 10m
         run: |
-          Rscript tests/test-xerbla.R 2>&1 | tee xerbla.log
-          test -f xerbla.ok || { echo "::error::test-xerbla.R did not finish"; exit 1; }
+          ref=$(cygpath -u "$(cat ref-bin.txt)") b=/c/R-inst/$RBIN
+          mkdir -p testpkg && cd testpkg
+          bash ../tests/check-runs.sh ref1="$ref" ref2="$ref" netlib=$b,FLEXIBLAS=NETLIB \
+            omp=$b,FLEXIBLAS=OPENBLAS-OPENMP threads=$b,FLEXIBLAS=OPENBLAS-THREADS \
+            limit1=$b,FLEXIBLAS=OPENBLAS-OPENMP,OMP_THREAD_LIMIT=1 -- ../tests/flexiblastest 2>&1 | tee ../testpkg.log
 
       # R CMD check of packages that call the BLAS and LAPACK
       # (Matrix, MASS and four from CRAN with no dependencies beyond R and
@@ -684,7 +642,7 @@ jobs:
             Matrix MASS lattice geigen kernlab fastICA gss 2>&1 | tee check-packages.log
 
       - name: Upload the package check logs
-        if: always() && steps.pkgcheck.outcome != 'skipped'
+        if: always() && (steps.pkgcheck.outcome != 'skipped' || steps.testpkg.outcome != 'skipped')
         uses: actions/upload-artifact@v7
         with:
           name: package-checks-${{ inputs.r }}${{ env.SUFFIX }}
@@ -694,6 +652,12 @@ jobs:
             chk-*/*.Rcheck/00install.out
             chk-*/*.Rcheck/*-Ex.Rout*
             chk-*/*.Rcheck/tests/*.Rout*
+            testpkg/chk-*/*.out
+            testpkg/chk-*/*.Rcheck/00check.log
+            testpkg/chk-*/*.Rcheck/00install.out
+            testpkg/chk-*/*.Rcheck/tests/*.Rout*
+            testpkg.log
+            check-packages.log
           if-no-files-found: ignore
 
       - name: The flexiblas package's own tests
@@ -718,14 +682,11 @@ jobs:
         run: |
           # a report, not a check: a missing line must not end the step
           set +e
-          line() { grep -m1 "$2" "$1" 2>/dev/null || echo "not found in $1"; }
           { echo "$(Rscript -e 'cat(R.version.string)' 2>/dev/null), installer from run ${{ steps.prev.outputs.run_id || github.run_id }}"
             echo "reference: CRAN's build of the same R"
             cat r-flexiblas.txt 2>/dev/null; } > ran.txt
           {
-            echo "identical.log (0 expected): $(line identical.log 'results differ')"
-            echo "tests.log, B %*% B at n = 3000 (s):"
-            awk '/^== / {b = $2} /B %\*% B.*thread\(s\)/ {found = 1; for (i = 1; i <= NF; i++) if ($(i + 1) == "thread(s):") n = $i; printf "  %-18s %s threads: %s\n", b, n, $NF} END {if (!found) print "  not found in tests.log"}' tests.log 2>/dev/null || echo "  not found in tests.log"
+            echo "Results are printed in full in testpkg.log and check-packages.log; the review is separate."
           } > results.txt 2>&1
           cat ran.txt results.txt
 
@@ -736,33 +697,25 @@ jobs:
           status: ${{ job.status }}
           ran: ran.txt
           checks: |
-            ${{ steps.ref.outcome }} | reference results from CRAN's R
+            ${{ steps.ref.outcome }} | CRAN's R, the reference, of the architecture under test
             ${{ steps.install.outcome }} | installer and flexiblas package install
             ${{ steps.samerev.outcome }} | the same revision as CRAN's R
             ${{ steps.exports.outcome }} | Rblas/Rlapack export as CRAN's, less FlexiBLAS gaps
             ${{ steps.startup.outcome }} | configuration from R_HOME\etc, NETLIB the default (verbose startup)
-            ${{ steps.tests.outcome }} | test-flexiblas.R: backends, errors vs NETLIB, thread counts
-            ${{ steps.tests_limit1.outcome }} | the same with OMP_THREAD_LIMIT=1 (OpenMP build caps at 1)
-            ${{ steps.profile.outcome }} | LAPACK calls reach the backend, no dgemm/dtrsm (profile)
-            ${{ steps.identical.outcome }} | NETLIB bit for bit R's own (test-identical.R)
             ${{ steps.backends.outcome }} | backend selection: default, FLEXIBLAS, user flexiblasrc
             ${{ steps.regblas.outcome }} | R's reg-BLAS.R under each backend
-            ${{ steps.xerbla.outcome }} | invalid arguments give R's xerbla error, each backend
+            ${{ steps.testpkg.outcome }} | R CMD check of tests/flexiblastest ran to the end in every run (Rdiff in testpkg.log)
             ${{ steps.pkgcheck.outcome }} | R CMD check of 7 packages ran to the end in every run (Rdiff in check-packages.log)
             ${{ steps.pkgtests.outcome }} | the package's tinytest suite
           results: results.txt
           files: |
             startup.log
-            tests.log
-            tests-limit1.log
             reg-BLAS.log
-            xerbla.log
+            testpkg.log
             check-packages.log
             pkg-install.log
             pkg-tests.log
-            profile-nonzero.log
             backends.log
-            identical.log
             exports.log
 
   # The test comment would otherwise keep the previous run's status when

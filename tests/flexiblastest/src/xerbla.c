@@ -1,8 +1,7 @@
 /* BLAS and LAPACK calls with an invalid first argument, for
-   tests/test-xerbla.R: the routine reports it through xerbla, which in R
-   is R's own and signals an R error.  Linked with $(LAPACK_LIBS)
-   $(BLAS_LIBS) as a package is, so that it also checks that a package
-   links against Rblas.dll and Rlapack.dll. */
+   tests/xerbla.R: the routine reports it through xerbla, which in R is
+   R's own and signals an R error.  Linked with $(LAPACK_LIBS)
+   $(BLAS_LIBS) as any package is. */
 #define USE_FC_LEN_T
 #include <Rinternals.h>
 #include <R_ext/BLAS.h>

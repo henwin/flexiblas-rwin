@@ -1,0 +1,10 @@
+Package: flexiblastest
+Version: 0.1
+Title: Results of R's BLAS and LAPACK, Printed for Comparison
+Description: Tests that print results of BLAS and LAPACK operations as R
+    computes them, under whatever BLAS and LAPACK R uses, so that runs of
+    R CMD check can be compared with tools::Rdiff.
+Author: Henric Winell
+Maintainer: Henric Winell <14311678+henwin@users.noreply.github.com>
+License: GPL (>= 2)
+Suggests: flexiblas
