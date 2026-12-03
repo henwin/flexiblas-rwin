@@ -9,7 +9,8 @@
 # checks every tarball in src/, so two calls need two directories.  The output of R CMD check and
 # 00install.out of the first run, and the output of R CMD check of any
 # run that did not run to its end, are printed in full too, so that what
-# every run shares, and where a check stopped, can be read.  Each run has
+# every run shares, and where a check stopped, can be read; for a package
+# given as a path, so is every .Rout of the first run.  Each run has
 # its own R_USER_CACHE_DIR, R_USER_DATA_DIR and R_USER_CONFIG_DIR, since
 # the runs are concurrent and packages keep caches there.  Exits 1 when a
 # check did not run to its end (no Status line in 00check.log).  On
@@ -31,12 +32,12 @@ first=${runs[0]#*=}; first=${first%%,*}
 # converts through code page 20127, which drops the high bit
 export MAKEFLAGS=-j2 _R_CHECK_FORCE_SUGGESTS_=false _R_CHECK_ELAPSED_TIMEOUT_=${_R_CHECK_ELAPSED_TIMEOUT_:-30m}
 mkdir -p src
-cran=() pkgs=()
+cran=() pkgs=() built=()
 for p in "$@"; do
     if [[ $p == */* ]]; then
         d=$(cd "$p" && pwd); ! command -v cygpath > /dev/null || d=$(cygpath -m "$d")
         (cd src && "$first/R" CMD build --no-build-vignettes --no-manual "$d") || { echo "R CMD build of $p failed"; exit 1; }
-        pkgs+=("$(basename "$d")")
+        pkgs+=("$(basename "$d")") built+=("$(basename "$d")")
     else
         cran+=("$p") pkgs+=("$p")
     fi
@@ -76,6 +77,8 @@ done
 show() { [ ! -f "$1" ] || { echo "== $2: $1"; tr -d '\r' < "$1"; [ -z "$(tail -c1 "$1")" ] || echo; }; }
 for p in "${pkgs[@]}"; do
     show "chk-${names[0]}/$p.out" $p; show "chk-${names[0]}/$p.Rcheck/00install.out" $p
+    [[ " ${built[*]} " == *" $p "* ]] || continue
+    for f in chk-${names[0]}/$p.Rcheck/{,tests/}*.{Rout,Rout.fail}; do show "$f" $p; done
 done
 for f in "${stopped[@]}"; do
     [ "${f%%/*}" = "chk-${names[0]}" ] || { p=${f##*/}; show "$f" ${p%.out}; }

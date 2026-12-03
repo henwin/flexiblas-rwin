@@ -11,7 +11,8 @@
 ## Each result is printed as its entries' classes, row by row and
 ## run-length coded: "n:c" is n entries of class c, 0 finite, 1 NA, 2 NaN
 ## (not NA), 3 Inf, 4 -Inf, the real parts and then, for complex results,
-## the imaginary parts.  An error is printed as its message.
+## the imaginary parts.  An error is printed as its message, and a warning
+## after the result it came with.
 cls <- function(x) {
     x <- as.vector(if (is.matrix(x)) t(x) else x)
     x <- c(Re(x), if (is.complex(x)) Im(x))
@@ -21,10 +22,20 @@ cls <- function(x) {
     r <- rle(k)
     paste0(r$lengths, ":", r$values, collapse = " ")
 }
-show <- function(what, x) cat(what, ": ", if (is.character(x)) x else cls(x), "\n", sep = "")
-attempt <- function(expr) tryCatch(expr, error = function(e) paste("error:", conditionMessage(e)))
+show <- function(what, x)
+    cat(what, ": ", if (is.character(x)) x else cls(x),
+        if (!is.null(attr(x, "warning"))) paste("; warning:", attr(x, "warning")), "\n", sep = "")
+attempt <- function(expr) {
+    w <- NULL
+    r <- tryCatch(withCallingHandlers(expr, warning = function(c) {
+             w <<- c(w, conditionMessage(c))
+             invokeRestart("muffleWarning")
+         }), error = function(e) paste("error:", conditionMessage(e)))
+    attr(r, "warning") <- w
+    r
+}
 
-cat("BLAS:", extSoftVersion()[["BLAS"]], "\nLAPACK:", La_library(), "\n")
+cat(R.version.string, "\nBLAS:", extSoftVersion()[["BLAS"]], "\nLAPACK:", La_library(), "\n")
 sizes <- list(dgemm = c(3, 65, 101, 129, 193, 385, 1000),
               dgemv = c(3, 679),
               dsyrk = c(3, 77, 129, 193, 385, 1000),
@@ -67,20 +78,34 @@ for (n in sizes$lapack) {
     o <- operands(n)
     show(sprintf("dgesv NaN n=%d", n), attempt(solve(o$Asol, rep(1, n))))
     show(sprintf("dpotrf NaN n=%d", n), attempt(chol(o$S)))
+    p <- attempt(chol(o$S, pivot = TRUE))
+    show(sprintf("dpstrf NaN n=%d", n), p)
+    if (!is.character(p))
+        cat("rank ", attr(p, "rank"), ", column 3 pivoted to ", match(3L, attr(p, "pivot")), "\n", sep = "")
     show(sprintf("dgeev NaN n=%d", n), attempt(eigen(o$Asol, only.values = TRUE)$values))
 }
 
 ## chol() of a 4 x 4 SPD matrix with one non-finite entry: chol.default()
 ## reads the upper triangle and, unlike eigen() and svd(), does not check
-## all(is.finite(x)), so whether there is an error is up to dpotrf;
-## reference LAPACK tests each pivot with disnan()
+## all(is.finite(x)), so whether there is an error is up to dpotrf, which
+## in reference LAPACK tests each pivot with disnan().  With pivot = TRUE
+## it is up to dpstrf, which picks the largest diagonal: its first search
+## starts from A[1,1] and compares with .GT., so a NaN there stops it at
+## once with rank 0; after that MAXLOC (in gfortran) skips NaN, so a NaN or
+## -Inf column is put off to the end and stops the factorisation there
+## with info > 0, and an Inf diagonal makes the tolerance Inf and the rank 1; R warns when info > 0 and, from R 4.6.0, zeroes the trailing
+## block after the rank.  A negative diagonal shows a finite input that
+## stops it in the same place.
 set.seed(1)
 S <- crossprod(matrix(rnorm(16), 4)) + diag(4)
 put <- function(i, j, v) { S[i, j] <- v; S }
-cases <- list("NaN at [2,2]" = put(2, 2, NaN), "NaN at [1,3]" = put(1, 3, NaN),
+cases <- list("NaN at [1,1]" = put(1, 1, NaN), "NaN at [2,2]" = put(2, 2, NaN),
+              "-1 at [2,2]" = put(2, 2, -1), "NaN at [1,3]" = put(1, 3, NaN),
               "NaN at [3,1]" = put(3, 1, NaN), "NA at [2,2]" = put(2, 2, NA),
               "Inf at [2,2]" = put(2, 2, Inf), "Inf at [1,3]" = put(1, 3, Inf))
 for (k in names(cases)) {
     cat("chol(),", k, "\n")
     print(attempt(chol(cases[[k]])))
+    cat("chol(pivot = TRUE),", k, "\n")
+    print(attempt(chol(cases[[k]], pivot = TRUE)))
 }

@@ -1,11 +1,13 @@
 ## Under FlexiBLAS, which BLAS and LAPACK routines chol() and solve() of an
 ## SPD matrix reach, from FlexiBLAS's profile hook in a child R: when
 ## Rlapack.dll passes LAPACK to FlexiBLAS, dpotrf and dgesv appear, with
-## the dsyrk of crossprod().  Under the OpenBLAS backends that is all;
-## under NETLIB the fallback LAPACK calls the BLAS through FlexiBLAS, so
-## its dsyrk, dgemm and dtrsm are counted too.  Each routine called is
-## printed with its number of calls (the profile's times are left out).
-## Without FlexiBLAS it says so.
+## the dsyrk of crossprod() and the dlange and dgecon of solve()'s
+## condition check.  Under the OpenBLAS backends that is all; under NETLIB
+## the fallback LAPACK calls the BLAS through FlexiBLAS, so the level-1 and
+## level-3 BLAS inside it are counted too.  FlexiBLAS 3.5.0 counts i?amax
+## but leaves it out of the profile.  Each routine called is printed with
+## its number of calls (the profile's times are left out).  Without
+## FlexiBLAS it says so.
 fb <- requireNamespace("flexiblas", quietly = TRUE) && flexiblas::flexiblas_avail()
 if (!fb) {
     cat("R's BLAS is not FlexiBLAS\n")

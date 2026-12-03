@@ -7,7 +7,7 @@ for (n in c(3L, 65L, 129L)) {
     A <- crossprod(matrix(rnorm(n * n), n)) + diag(n)
     b <- rnorm(n)
     Z <- matrix(complex(real = rnorm(n * n), imaginary = rnorm(n * n)), n)
-    cat("\n== n =", n, "\n")
+    cat("\n-- n =", n, "\n")
     print(A %*% A)
     print(solve(A, b))
     print(chol(A))
